@@ -93,13 +93,19 @@ fn read_one(pid: u32) -> anyhow::Result<(u64, ProcMem)> {
             query(&mut counters, size_of::<PROCESS_MEMORY_COUNTERS_EX>()),
             "Không đọc được bộ nhớ của tiến trình {pid}"
         );
-        counters.WorkingSetSize
+        0
     };
+    let private_ws = private_or_whole(private_ws, counters.WorkingSetSize);
     let mem = ProcMem {
         private_ws: private_ws as u64,
         private_bytes: counters.PrivateUsage as u64,
     };
     Ok((created, mem))
+}
+
+/// Some systems accept the EX2 query but leave the private working set at zero.
+fn private_or_whole(private: usize, whole: usize) -> usize {
+    if private > 0 { private } else { whole }
 }
 
 /// (pid, parent pid) of every running process.
@@ -199,7 +205,8 @@ mod tests {
             let only_parent = read_one(pid).unwrap().1.private_bytes;
             let all = tree(pid).unwrap();
             assert!(all.private_ws > 0);
-            if all.private_bytes > only_parent {
+            // A margin, so that the parent growing between the readings is not enough.
+            if all.private_bytes >= only_parent + (512 << 10) {
                 break;
             }
             assert!(Instant::now() < deadline, "child process never counted");
@@ -238,6 +245,12 @@ mod tests {
         });
         assert_eq!(sum.private_ws, (1 << 2) + (1 << 3));
         assert_eq!(sum.private_bytes, 2);
+    }
+
+    #[test]
+    fn zero_private_ws_uses_working_set() {
+        assert_eq!(private_or_whole(0, 9), 9);
+        assert_eq!(private_or_whole(5, 9), 5);
     }
 
     #[test]

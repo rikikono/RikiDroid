@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,7 @@ impl State {
         let file = p.state_file();
         let bytes = match fs::read(&file) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(State::default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return State::recovered(p),
             Err(e) => {
                 return Err(e).with_context(|| format!("Không đọc được tệp {}", file.display()));
             }
@@ -122,9 +122,20 @@ impl State {
             n += 1;
             bad = p.root.join(format!("state.json.bad.{n}"));
         }
+        // Machines may still be on disk: never hand out their ids again.
+        // Scan first: if it fails, the corrupt file is still in place for the next try.
+        let state = State::recovered(p)?;
         fs::rename(&file, &bad)
             .with_context(|| format!("Không đổi tên được tệp hỏng {}", file.display()))?;
-        Ok(State::default())
+        Ok(state)
+    }
+
+    /// An empty state whose ids do not collide with droids still on disk.
+    fn recovered(p: &Paths) -> anyhow::Result<State> {
+        Ok(State {
+            next_id: first_free_id(&p.avds())?,
+            ..State::default()
+        })
     }
 
     /// Writes a temporary file, flushes it to disk, then renames it over the old one.
@@ -172,6 +183,26 @@ impl State {
         self.machines.push(machine.clone());
         Ok(machine)
     }
+}
+
+/// One more than the highest N of `riki_N.avd` / `riki_N.ini` in `dir`, 1 if none.
+fn first_free_id(dir: &Path) -> anyhow::Result<u32> {
+    let failed = || format!("Không đọc được thư mục {}", dir.display());
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(1),
+        other => other.with_context(failed)?,
+    };
+    let mut highest = 0;
+    for entry in entries {
+        let name = entry.with_context(failed)?.file_name();
+        let name = name.to_string_lossy().to_lowercase();
+        let id = name
+            .strip_prefix("riki_")
+            .and_then(|n| n.strip_suffix(".avd").or_else(|| n.strip_suffix(".ini")))
+            .and_then(|n| n.parse::<u32>().ok());
+        highest = highest.max(id.unwrap_or(0));
+    }
+    Ok(highest.saturating_add(1))
 }
 
 #[cfg(test)]
@@ -274,6 +305,23 @@ mod tests {
             fs::read(p.root.join("state.json.bad.1")).unwrap(),
             [0xff, 0x00]
         );
+    }
+
+    #[test]
+    fn corrupt_state_does_not_reuse_ids_on_disk() {
+        let t = Temp::new("leftover");
+        let p = &t.0;
+        fs::write(p.state_file(), b"nonsense").unwrap();
+        assert_eq!(State::load(p).unwrap().next_id, 1);
+
+        fs::create_dir_all(p.avds().join("riki_7.avd")).unwrap();
+        fs::create_dir_all(p.avds().join("other_40.avd")).unwrap();
+        fs::write(p.avds().join("riki_9.ini"), b"").unwrap();
+        fs::write(p.avds().join("riki_x.ini"), b"").unwrap();
+        fs::write(p.state_file(), b"nonsense").unwrap();
+        assert_eq!(State::load(p).unwrap().next_id, 10);
+        // The file is now gone; a restart before the first save must not go back to 1.
+        assert_eq!(State::load(p).unwrap().next_id, 10);
     }
 
     #[test]

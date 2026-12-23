@@ -228,7 +228,7 @@ fn copy_tree(
         } else {
             copy(&source, &target)
                 .with_context(|| format!("Không chép được {}", source.display()))?;
-            check_backing(p, &target, root)?;
+            check_backing(p, &source, &target, root)?;
         }
     }
     Ok(())
@@ -236,7 +236,8 @@ fn copy_tree(
 
 /// A copied qcow2 disk must not be backed by a file of another machine.
 /// Backing files inside the new folder or outside all machines (SDK) are fine.
-fn check_backing(p: &Paths, disk: &Path, root: &Path) -> anyhow::Result<()> {
+/// An absolute name of a file next to the `source` disk is made relative in the copy.
+fn check_backing(p: &Paths, source: &Path, disk: &Path, root: &Path) -> anyhow::Result<()> {
     let mut file = fs::File::open(disk)?;
     let mut header = Vec::new();
     Read::by_ref(&mut file).take(20).read_to_end(&mut header)?;
@@ -261,17 +262,55 @@ fn check_backing(p: &Paths, disk: &Path, root: &Path) -> anyhow::Result<()> {
     file.read_exact(&mut name).with_context(broken)?;
     let name = String::from_utf8(name).with_context(broken)?;
 
+    let refused = || {
+        format!(
+            "Đĩa {} vẫn trỏ tới đĩa của máy khác ({name}), không nhân bản được",
+            disk.file_name().unwrap_or_default().to_string_lossy()
+        )
+    };
+
+    // `json:{…}` and `protocol:` names are not paths: refuse any that mentions a machine.
+    let plain = name.strip_prefix(r"\\?\").unwrap_or(&name);
+    if plain.char_indices().any(|(i, c)| c == ':' && i != 1) {
+        if name.to_lowercase().contains(".avd") {
+            bail!(refused());
+        }
+        return Ok(());
+    }
+
+    let named = Path::new(&name);
+    if named.is_absolute()
+        && let (Some(file_name), Some(parent), Some(own)) =
+            (named.file_name(), named.parent(), source.parent())
+        && comparable(parent)? == comparable(own)?
+    {
+        return set_backing(disk, offset, size, &file_name.to_string_lossy())
+            .with_context(|| format!("Không sửa được đĩa {}", disk.display()));
+    }
+
     // `join` keeps an absolute name as it is.
     let backing = comparable(&disk.parent().unwrap_or(root).join(&name))?;
     let inside =
         |dir: &Path| -> io::Result<bool> { Ok(Path::new(&backing).starts_with(comparable(dir)?)) };
     if inside(&p.avds())? && !inside(root)? {
-        bail!(
-            "Đĩa {} vẫn trỏ tới đĩa của máy khác ({name}), không nhân bản được",
-            disk.file_name().unwrap_or_default().to_string_lossy()
-        );
+        bail!(refused());
     }
     Ok(())
+}
+
+/// Writes a shorter backing file name over the old one in a qcow2 header.
+fn set_backing(disk: &Path, offset: u64, old_size: u32, name: &str) -> io::Result<()> {
+    if fs::metadata(disk)?.permissions().readonly() {
+        // SAFETY: a plain call with a valid, NUL-terminated path.
+        unsafe { SetFileAttributesW(&HSTRING::from(disk), FILE_ATTRIBUTE_NORMAL) }?;
+    }
+    let mut file = fs::OpenOptions::new().write(true).open(disk)?;
+    let mut bytes = name.as_bytes().to_vec();
+    bytes.resize(old_size as usize, 0);
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(&bytes)?;
+    file.seek(SeekFrom::Start(16))?;
+    file.write_all(&(name.len() as u32).to_be_bytes())
 }
 
 /// Absolute, lower-case, links resolved when the file exists: comparable on Windows.
@@ -631,11 +670,18 @@ mod tests {
         let src = machine(1, "a", Mode::Lite);
         create(&t.0, &src).unwrap();
         put(t.dir(1).join("u.img"), b"x");
-        let absolute = t.dir(1).join("u.img").to_str().unwrap().to_owned();
+        put(t.dir(1).join("sub/u.img"), b"x");
+        let other = t.dir(1).join("sub/u.img").to_str().unwrap().to_owned();
+        let sibling = t.dir(1).join("u.img").to_str().unwrap().to_owned();
         for backing in [
-            absolute.clone(),
-            absolute.to_uppercase().replace('\\', "/"),
+            other.clone(),
+            other.to_uppercase().replace('\\', "/"),
             "../riki_1.avd/u.img".to_owned(),
+            format!(
+                r#"json:{{"file":{{"filename":"{}"}}}}"#,
+                sibling.replace('\\', "/")
+            ),
+            format!("file:{sibling}"),
         ] {
             put(t.dir(1).join("u.img.qcow2"), &qcow2(&backing));
             let err = clone_to(&t.0, &src, &machine(2, "b", Mode::Lite)).unwrap_err();
@@ -658,6 +704,38 @@ mod tests {
             remove_tree(&t.dir(1).join(lock.split('/').next().unwrap())).unwrap();
         }
         clone_to(&t.0, &src, &dst).unwrap();
+    }
+
+    #[test]
+    fn clone_rewrites_absolute_sibling_backing() {
+        let t = Tmp::new("sibling");
+        let src = machine(1, "a", Mode::Lite);
+        create(&t.0, &src).unwrap();
+        put(t.dir(1).join("data/u.img"), b"x");
+        let absolute = t.dir(1).join("data/u.img").to_str().unwrap().to_owned();
+        let mixed = absolute
+            .to_uppercase()
+            .replace("U.IMG", "u.img")
+            .replace('\\', "/");
+        put(t.dir(1).join("data/u.img.qcow2"), &qcow2(&absolute));
+        put(t.dir(1).join("data/v.img.qcow2"), &qcow2(&mixed));
+        put(t.dir(1).join("data/w.img.qcow2"), &qcow2("u.img"));
+        // Read-only disks stay read-only after the copy and must still be rewritten.
+        let locked = t.dir(1).join("data/v.img.qcow2");
+        let mut perms = fs::metadata(&locked).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&locked, perms).unwrap();
+        let before = snapshot(&t.dir(1));
+
+        clone_to(&t.0, &src, &machine(2, "b", Mode::Lite)).unwrap();
+
+        assert_eq!(snapshot(&t.dir(1)), before);
+        for (name, old) in [("u", &absolute), ("v", &mixed), ("w", &"u.img".to_owned())] {
+            let mut want = qcow2("u.img");
+            want.resize(72 + old.len(), 0);
+            let got = fs::read(t.dir(2).join(format!("data/{name}.img.qcow2"))).unwrap();
+            assert_eq!(got, want, "{name}");
+        }
     }
 
     #[test]

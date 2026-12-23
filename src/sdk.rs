@@ -360,11 +360,15 @@ pub fn installed(p: &Paths) -> bool {
     LAYOUT.into_iter().all(|l| present(p, l))
 }
 
-fn check_space(free: u64) -> Result<()> {
+/// `have` is what an earlier attempt already put on disk; it counts towards the 12 GB.
+fn check_space(free: u64, have: u64) -> Result<()> {
+    let need = MIN_FREE.saturating_sub(have);
+    let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
     ensure!(
-        free >= MIN_FREE,
-        "Ổ đĩa chỉ còn trống {:.1} GB, cần ít nhất 12 GB để cài Android",
-        free as f64 / (1u64 << 30) as f64
+        free >= need,
+        "Ổ đĩa chỉ còn trống {:.1} GB, cần ít nhất {:.1} GB để cài Android",
+        gb(free),
+        gb(need)
     );
     Ok(())
 }
@@ -375,15 +379,44 @@ pub fn install(
     cancel: &AtomicBool,
     on: &mut dyn FnMut(&str, f32),
 ) -> Result<()> {
+    install_with(p, pkgs, check_url, free_space, cancel, on)
+}
+
+fn free_space(dir: &Path) -> Result<u64> {
+    let mut free = 0u64;
+    // SAFETY: a NUL-terminated path and a valid out pointer.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) }
+        .context("Không đọc được dung lượng trống của ổ đĩa")?;
+    Ok(free)
+}
+
+/// `install` with the host rule and the disk query passed in, for tests.
+fn install_with(
+    p: &Paths,
+    pkgs: &[Package],
+    check_url: fn(&str) -> Result<()>,
+    free_space: impl FnOnce(&Path) -> Result<u64>,
+    cancel: &AtomicBool,
+    on: &mut dyn FnMut(&str, f32),
+) -> Result<()> {
+    let sdk = p.sdk();
+    let downloads = sdk.join(".downloads");
+    // Named by hash, so a newer release never resumes an older file.
+    let part_of = |pkg: &Package| downloads.join(format!("{}.zip.part", pkg.sha1));
     let mut todo = Vec::new();
+    // Estimate of what is already on disk: present packages and partial downloads.
+    let mut have = 0u64;
     for pkg in pkgs {
         let layout = IDS
             .iter()
             .position(|id| *id == pkg.id)
             .map(|i| LAYOUT[i])
             .ok_or_else(|| anyhow!("Gói không được hỗ trợ: {}", pkg.id))?;
-        if !present(p, layout) {
+        if present(p, layout) {
+            have += pkg.size;
+        } else {
             check_url(&pkg.url)?;
+            have += fs::metadata(part_of(pkg)).map_or(0, |m| m.len().min(pkg.size));
             todo.push((pkg, layout.0));
         }
     }
@@ -391,18 +424,12 @@ pub fn install(
         return Ok(());
     }
 
-    let sdk = p.sdk();
-    let downloads = sdk.join(".downloads");
     fs::create_dir_all(&downloads)
         .with_context(|| format!("Không tạo được thư mục {}", downloads.display()))?;
-    let mut free = 0u64;
-    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(sdk.as_os_str()), Some(&mut free), None, None) }
-        .context("Không đọc được dung lượng trống của ổ đĩa")?;
-    check_space(free)?;
+    check_space(free_space(&sdk)?, have)?;
 
     for (pkg, dir) in todo {
-        // Named by hash, so a newer release never resumes an older file.
-        let part = downloads.join(format!("{}.zip.part", pkg.sha1));
+        let part = part_of(pkg);
         download(pkg, &part, cancel, &mut |n| {
             on(&pkg.id, (n as f64 / pkg.size as f64) as f32)
         })?;
@@ -750,7 +777,55 @@ mod tests {
 
     #[test]
     fn needs_12_gb_free() {
-        assert!(check_space((12 << 30) - 1).is_err());
-        assert!(check_space(12 << 30).is_ok());
+        assert!(check_space((12 << 30) - 1, 0).is_err());
+        assert!(check_space(12 << 30, 0).is_ok());
+    }
+
+    #[test]
+    fn what_is_already_there_counts_towards_12_gb() {
+        assert!(check_space(10 << 30, 2 << 30).is_ok());
+        assert!(check_space((10 << 30) - 1, 2 << 30).is_err());
+        assert!(check_space(0, 13 << 30).is_ok());
+    }
+
+    #[test]
+    fn install_downloads_extracts_and_cleans_up() {
+        let t = Temp::new();
+        let p = Paths { root: t.0.clone() };
+        let zip = t.0.join("src.zip");
+        make_zip(&zip, &[("platform-tools/adb.exe", "adb")]);
+        let zip = fs::read(zip).unwrap();
+        let (url, server) = serve(zip.clone(), true);
+        let pkgs = [package(&url, &zip)];
+        let cancel = AtomicBool::new(false);
+
+        // The public entry point still refuses any host but Google's.
+        assert!(install(&p, &pkgs, &cancel, &mut |_, _| {}).is_err());
+
+        // Half is already downloaded, so that much less free space is needed.
+        let downloads = p.sdk().join(".downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let half = zip.len() / 2;
+        fs::write(
+            downloads.join(format!("{}.zip.part", pkgs[0].sha1)),
+            &zip[..half],
+        )
+        .unwrap();
+
+        let mut calls = 0;
+        let mut run = || {
+            let free = |_: &Path| Ok(MIN_FREE - half as u64);
+            install_with(&p, &pkgs, |_| Ok(()), free, &cancel, &mut |_, _| calls += 1)
+        };
+        run().unwrap();
+        assert_eq!(server.join().unwrap(), Some(half));
+        assert_eq!(names(&p.sdk().join("platform-tools")), ["adb.exe"]);
+        assert_eq!(names(&downloads), Vec::<String>::new());
+
+        // The server is gone, so any new download would fail.
+        let first = calls;
+        let free = |_: &Path| Ok(0);
+        install_with(&p, &pkgs, |_| Ok(()), free, &cancel, &mut |_, _| calls += 1).unwrap();
+        assert_eq!(calls, first);
     }
 }
