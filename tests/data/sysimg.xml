@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-made sample following the structure of Google's manifest; all values are fake. -->
+<sys-img:sdk-sys-img xmlns:sys-img="http://example.invalid/sys-img">
+  <license id="sample-license" type="text">Sample licence text.
+Second line.</license>
+  <license id="sample-preview-license" type="text">Sample preview licence.</license>
+  <channel id="channel-0">stable</channel>
+  <channel id="channel-3">canary</channel>
+  <remotePackage path="system-images;android-34;google_apis_playstore;x86_64">
+    <revision><major>14</major></revision>
+    <uses-license ref="sample-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>5678</size>
+          <checksum type="sha1">cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd</checksum>
+          <url>x86_64-34_r14.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="system-images;android-35;google_apis_playstore;x86_64">
+    <revision><major>99</major></revision>
+    <uses-license ref="sample-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>x86_64-35_r99.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+</sys-img:sdk-sys-img>

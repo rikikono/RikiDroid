@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-made sample following the structure of Google's manifest; all values are fake. -->
+<sdk:sdk-repository xmlns:sdk="http://example.invalid/sdk">
+  <license id="sample-license" type="text">Sample licence text.
+Second line.</license>
+  <license id="sample-preview-license" type="text">Sample preview licence.</license>
+  <channel id="channel-0">stable</channel>
+  <channel id="channel-3">canary</channel>
+  <remotePackage path="platform-tools">
+    <revision><major>38</major><minor>0</minor><micro>0</micro></revision>
+    <uses-license ref="sample-preview-license"/>
+    <channelRef ref="channel-3"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>platform-tools_r38.0.0-linux.zip</url>
+        </complete>
+        <host-os>linux</host-os>
+      </archive>
+      <archive>
+        <complete>
+          <size>1234</size>
+          <checksum type="sha1">abababababababababababababababababababab</checksum>
+          <url>platform-tools_r38.0.0-win.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+      </archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
+    <uses-license ref="sample-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>platform-tools_r37.0.3-linux.zip</url>
+        </complete>
+        <host-os>linux</host-os>
+      </archive>
+      <archive>
+        <complete>
+          <size>1234</size>
+          <checksum type="sha1">abababababababababababababababababababab</checksum>
+          <url>platform-tools_r37.0.3-win.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+      </archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="platform-tools">
+    <revision><major>9</major><minor>0</minor><micro>0</micro></revision>
+    <uses-license ref="sample-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>platform-tools_r9.0.0-linux.zip</url>
+        </complete>
+        <host-os>linux</host-os>
+      </archive>
+      <archive>
+        <complete>
+          <size>1234</size>
+          <checksum type="sha1">abababababababababababababababababababab</checksum>
+          <url>platform-tools_r9.0.0-win.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+      </archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="emulator">
+    <revision><major>37</major><minor>3</minor><micro>10</micro></revision>
+    <uses-license ref="sample-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>emulator-linux_x64-1.zip</url>
+        </complete>
+        <host-os>linux</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>emulator-windows_aarch64-1.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+        <host-arch>aarch64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>100</size>
+          <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+          <url>emulator-windows_x64-1.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+    </archives>
+  </remotePackage>
+</sdk:sdk-repository>
